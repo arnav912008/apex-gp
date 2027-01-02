@@ -1,5 +1,7 @@
 // The island: terrain, roads, landmarks, scenery and seasons.
 import * as THREE from '../vendor/three.module.min.js';
+import {makeSurfaces, loadScans, terrainMaterial, roadMaterial, weathered, facadeTextures} from './textures.js';
+import {treeKit, createGrass} from './nature.js';
 
 export const SIZE = 3200;
 const HALF_SIZE = SIZE / 2;
@@ -178,11 +180,22 @@ function speckle(g, w, h, base, spread, n) {
 }
 
 export const SEASONS = {
-  spring: {name: 'Spring', grass: [0x6f9d45, 0x86ad4e], blossom: [0xffb7cf, 0xffc9dc, 0xf79fc0], leaf: [0x7fae4b, 0x8fbc55], pine: [0x2e5d3a, 0x38683f], bamboo: [0x7da84a, 0x93b955], paddy: 0x6f93a6, rock: 0x77726a, particle: 0xffc2d8},
-  summer: {name: 'Summer', grass: [0x4f8a32, 0x5f9a38], blossom: [0x3f7d2e, 0x4a8a35, 0x56933a], leaf: [0x3a7a2a, 0x4c8c30], pine: [0x1f4d2c, 0x285a32], bamboo: [0x5f9636, 0x74aa40], paddy: 0x4f9a35, rock: 0x6f6a60, particle: 0xd8ff6a},
-  autumn: {name: 'Autumn', grass: [0xa4913f, 0x8f8a3a], blossom: [0xd2401f, 0xe8702a, 0xb52a22], leaf: [0xe0a526, 0xd9661f, 0xf0c030], pine: [0x2c4f30, 0x3a5a2e], bamboo: [0x93a042, 0xb0a94a], paddy: 0xcfa640, rock: 0x74685c, particle: 0xe2662a},
-  winter: {name: 'Winter', grass: [0xe4eaf0, 0xf4f7fa], blossom: [0xdfe6ee, 0xf2f5f8, 0xc9d2dc], leaf: [0xd5dde6, 0xeef2f6], pine: [0x5d7a72, 0x93a8a2], bamboo: [0x9db59a, 0xc3d3c0], paddy: 0xdbe6ee, rock: 0x9aa0a8, particle: 0xffffff},
+  spring: {name: 'Spring', grass: [0x5b6b31, 0x6d7a3d], turf: 1, blossom: [0xeeb4c4, 0xf6d0da, 0xdc98ae], leaf: [0x67813a, 0x77904a], pine: [0x2c4a31, 0x375536], bamboo: [0x72893f, 0x86994d], paddy: 0x52676c, rock: 0x6d6860, particle: 0xf2c0d0},
+  summer: {name: 'Summer', grass: [0x44602a, 0x57702f], turf: 1, blossom: [0x3c6029, 0x47692c, 0x527232], leaf: [0x3b5f27, 0x4a6a2b], pine: [0x223f29, 0x2b4a2e], bamboo: [0x567a33, 0x678a3c], paddy: 0x4b6b2c, rock: 0x666158, particle: 0xd8ff6a},
+  autumn: {name: 'Autumn', grass: [0x85733a, 0x6f6a32], turf: .9, blossom: [0xa8391f, 0xc2662a, 0x8c2a22], leaf: [0xbd9030, 0xad5c22, 0xc79f3a], pine: [0x2b452c, 0x38502c], bamboo: [0x858a3e, 0x9a9246], paddy: 0x9c8238, rock: 0x6c6156, particle: 0xc86430},
+  winter: {name: 'Winter', grass: [0xbfc8d2, 0xd6dce4], turf: .12, blossom: [0xc6ced8, 0xdde3ea, 0xaab4c0], leaf: [0xbcc6d0, 0xd2d9e0], pine: [0x4a5f58, 0x748780], bamboo: [0x80957f, 0x9dac9a], paddy: 0xaebbc6, rock: 0x7f848b, particle: 0xffffff},
 };
+
+// Height of the drawn terrain, which is coarser than the driving surface.
+const STEP = SIZE / 16 / 25;
+const vertexHeight = (x, z) => height(x, z) - (roadDist(x, z) < 14 || inYard(x, z, 8) ? .2 : 0);
+function meshHeight(x, z) {
+  const ix = Math.floor(x / STEP) * STEP, iz = Math.floor(z / STEP) * STEP, u = (x - ix) / STEP, v = (z - iz) / STEP;
+  const b = vertexHeight(ix, iz + STEP), d = vertexHeight(ix + STEP, iz);
+  if (u + v < 1) { const a = vertexHeight(ix, iz); return a + (d - a) * u + (b - a) * v; }
+  const c = vertexHeight(ix + STEP, iz + STEP);
+  return c + (b - c) * (1 - u) + (d - c) * (1 - v);
+}
 
 export function buildWorld(scene) {
   const solid = new Batch(), roof = new Batch(), glow = new Batch(), windows = new Batch(), asphalt = new Batch();
@@ -194,7 +207,9 @@ export function buildWorld(scene) {
 
   /* terrain */
   const terrain = [];
-  const terrainMat = new THREE.MeshLambertMaterial({vertexColors: true});
+  const surfaces = makeSurfaces();
+  loadScans(surfaces);
+  const terrainMat = terrainMaterial(surfaces);
   const CH = 16, Q = 25;
   for (let cz = 0; cz < CH; cz++) for (let cx = 0; cx < CH; cx++) {
     const g = new THREE.PlaneGeometry(SIZE / CH, SIZE / CH, Q, Q).rotateX(-Math.PI / 2);
@@ -202,7 +217,7 @@ export function buildWorld(scene) {
     const p = g.attributes.position;
     for (let i = 0; i < p.count; i++) {
       const x = p.getX(i), z = p.getZ(i);
-      p.setY(i, height(x, z) - (roadDist(x, z) < 14 || inYard(x, z, 8) ? .2 : 0));
+      p.setY(i, vertexHeight(x, z));
     }
     g.computeVertexNormals();
     g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(p.count * 3), 3));
@@ -212,7 +227,7 @@ export function buildWorld(scene) {
   }
   function paintTerrain(s) {
     const a = new THREE.Color(s.grass[0]), b = new THREE.Color(s.grass[1]), rock = new THREE.Color(s.rock);
-    const sand = new THREE.Color(0xd8c48f), city = new THREE.Color(0x6d6f75), tmp = new THREE.Color();
+    const sand = new THREE.Color(0xa8946c), city = new THREE.Color(0x55565a), tmp = new THREE.Color();
     for (const m of terrain) {
       const p = m.geometry.attributes.position, n = m.geometry.attributes.normal, c = m.geometry.attributes.color;
       for (let i = 0; i < p.count; i++) {
@@ -231,18 +246,14 @@ export function buildWorld(scene) {
   }
 
   /* water */
+  const ripples = surfaces.ripples.normal.value;
+  ripples.repeat.set(700, 700);
   const water = new THREE.Mesh(new THREE.PlaneGeometry(12000, 12000).rotateX(-Math.PI / 2),
-    new THREE.MeshStandardMaterial({color: 0x2a6f8f, roughness: .12, metalness: .6}));
+    new THREE.MeshStandardMaterial({color: 0x1d3c46, roughness: .14, metalness: .35, normalMap: ripples, normalScale: new THREE.Vector2(.5, .5)}));
   scene.add(water);
 
   /* roads */
-  const roadTex = canvasTexture(256, 256, (g, w, h) => {
-    speckle(g, w, h, 62, 26, 3500);
-    g.fillStyle = '#e8e8e2';
-    g.fillRect(8, 0, 6, h); g.fillRect(w - 14, 0, 6, h);
-    g.fillStyle = '#f0b62e'; g.fillRect(w / 2 - 3, 0, 6, h * .55);
-  });
-  const roadMat = new THREE.MeshStandardMaterial({map: roadTex, roughness: .85, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2});
+  const roadMat = roadMaterial(surfaces, true), paveMat = roadMaterial(surfaces, false);
   const roadGeo = (pts, width, lift) => {
     const pos = [], uv = [], nor = [], idx = [];
     let len = 0;
@@ -290,7 +301,7 @@ export function buildWorld(scene) {
         const face = v / 4 | 0, lid = face === 2 || face === 3;
         uv.setXY(v, lid ? 0 : uv.getX(v) * (face < 2 ? d : w) / 16, lid ? 0 : uv.getY(v) * h / 16);
       }
-      windows.add(g, pick([0xc9ced8, 0xb9a89a, 0x8fa4bd, 0xd8d2c4, 0x7d8494]), x, y + h / 2, z);
+      windows.add(g, pick([0xc4c7cc, 0xb3a294, 0x93a0ae, 0xd2ccbd, 0x8a8d94, 0xa9765f]), x, y + h / 2, z);
       part(roof, 0x44474f, x, y + h, z, w * .5, 2, d * .5);
       addSolid({x, z, hx: w / 2, hz: d / 2});
       // Neon signs on the faces that look onto a street.
@@ -489,27 +500,7 @@ export function buildWorld(scene) {
   train.position.set(RAIL_X, RAIL_Y, 0); scene.add(train);
 
   /* trees */
-  const trunkColor = 0x5a3d2b;
-  function treeGeometry(kind) {
-    const trunk = new Batch(), leaves = new Batch();
-    if (kind === 'bamboo') {
-      for (const [x, z, h] of [[0,0,11],[1.2,.6,9],[-.9,1,10]]) {
-        trunk.add(new THREE.CylinderGeometry(.13, .17, h, 5, 1, true), 0x93a85a, x, h / 2, z);
-        for (let k = 0; k < 3; k++) leaves.add(new THREE.IcosahedronGeometry(.8, 0), 0xffffff, x + (k - 1) * .3, h - k * 1.3, z, k, 1, 1.5, 1);
-      }
-    } else if (kind === 'pine') {
-      trunk.add(new THREE.CylinderGeometry(.25, .4, 3, 6, 1, true), trunkColor, 0, 1.5, 0);
-      for (const [y, r] of [[3.4, 2.8], [5.4, 2.2], [7.3, 1.5]]) leaves.add(new THREE.ConeGeometry(r, 3.2, 7, 1), 0xffffff, 0, y, 0);
-    } else {
-      trunk.add(new THREE.CylinderGeometry(.22, .42, 3.6, 6, 1, true), trunkColor, 0, 1.8, 0);
-      for (const s of [-1, 1]) trunk.add(new THREE.CylinderGeometry(.1, .18, 2.4, 5, 1, true), trunkColor, s * .7, 3.9, 0, 0, 1, 1, 1, -s * .7);
-      for (const [x, y, z, r] of [[0,5.6,0,2.3],[-1.9,4.6,.3,1.6],[1.9,4.8,-.2,1.7],[.3,4.7,1.7,1.5],[-.2,4.8,-1.7,1.5]])
-        leaves.add(new THREE.IcosahedronGeometry(r, 0), 0xffffff, x, y, z, x + z, 1, .75, 1);
-    }
-    return [trunk.geometry(), leaves.geometry()];
-  }
-  const geos = {blossom: treeGeometry('round'), pine: treeGeometry('pine'), bamboo: treeGeometry('bamboo')};
-  geos.leaf = geos.blossom;
+  const kit = treeKit();
   const trees = new Map();
   function tree(kind, x, z, s, clearance = 9.5) {
     if (roadDist(x, z) < clearance || inYard(x, z, 6) || inCity(x, z, 4)) return;
@@ -537,20 +528,21 @@ export function buildWorld(scene) {
     const roll = rnd();
     tree(mountain ? (roll < .6 ? 'pine' : roll < .85 ? 'blossom' : 'leaf') : (roll < .35 ? 'pine' : roll < .55 ? 'blossom' : 'leaf'), x, z, .75 + rnd() * .7);
   }
-  const trunkMat = new THREE.MeshLambertMaterial({vertexColors: true});
-  const leafMat = new THREE.MeshLambertMaterial({flatShading: true});
   const forest = [], dummy = new THREE.Object3D();
   for (const [key, list] of trees) {
-    const kind = key.split(',')[2];
-    const meshes = geos[kind].map((g, i) => new THREE.InstancedMesh(g, i ? leafMat : trunkMat, list.length));
+    const kind = key.split(',')[2], k = kit.kinds[kind];
+    const meshes = [new THREE.InstancedMesh(k.trunk, kit.trunk, list.length), new THREE.InstancedMesh(k.near, k.mat, list.length)];
     list.forEach((t, i) => {
       dummy.position.set(t.x, t.y - .2, t.z); dummy.rotation.y = t.a; dummy.scale.setScalar(t.s); dummy.updateMatrix();
       meshes.forEach(m => m.setMatrixAt(i, dummy.matrix));
     });
-    meshes.forEach(m => { m.computeBoundingSphere(); scene.add(m); });
-    const ball = meshes[0].boundingSphere;
+    meshes.forEach(m => { m.computeBoundingSphere(); m.receiveShadow = true; scene.add(m); });
+    const ball = meshes[1].boundingSphere;
     forest.push({kind, list, meshes, x: ball.center.x, z: ball.center.z, r: ball.radius});
   }
+  const grass = createGrass(scene, (x, z) => roadDist(x, z) > 7.4 && !inCity(x, z) && !inYard(x, z, 2) && height(x, z) > 2.8 && !nearPaddy(x, z, 19, 15), meshHeight);
+  let turf = 1, season = SEASONS.spring;
+  const dressGrass = () => grass.set(season.grass.map(c => new THREE.Color(c).multiplyScalar(1.15).getHex()), season.turf * turf);
 
   /* distant mountains, including a snow-capped volcano */
   const peakMat = new THREE.MeshBasicMaterial({vertexColors: true, fog: false});
@@ -565,6 +557,14 @@ export function buildWorld(scene) {
     const g = new THREE.LatheGeometry(profile, 56), p = g.attributes.position;
     const heights = new Float32Array(p.count), angles = new Float32Array(p.count);
     for (let i = 0; i < p.count; i++) { heights[i] = p.getY(i) / tall; angles[i] = Math.atan2(p.getX(i), p.getZ(i)); }
+    const rough = snowline > 1 ? .2 : .07;
+    for (let i = 0; i < p.count; i++) {
+      const a = angles[i], t = heights[i];
+      const ridge = Math.abs(Math.sin(a * 5 + x)) * .6 + Math.abs(Math.sin(a * 13 + z + t * 4)) * .3 + Math.sin(a * 31 + t * 11) * .1;
+      const grow = 1 + (ridge - .5) * rough * 2 * (1 - t * .7);
+      p.setX(i, p.getX(i) * grow); p.setZ(i, p.getZ(i) * grow);
+      p.setY(i, p.getY(i) * (1 + Math.sin(a * 7 + x) * rough * .25));
+    }
     g.computeVertexNormals();
     g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(p.count * 3), 3));
     const m = new THREE.Mesh(g, peakMat);
@@ -595,54 +595,57 @@ export function buildWorld(scene) {
     const m = new THREE.Mesh(batch.geometry(), mat);
     m.castShadow = shadows; m.receiveShadow = shadows; scene.add(m); return m;
   };
-  const windowTex = lit => canvasTexture(128, 128, (g, w, h) => {
-    g.fillStyle = lit ? '#000' : '#cfd3da'; g.fillRect(0, 0, w, h);
-    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
-      const on = hash(i * 3 + 1, j * 7 + 2);
-      g.fillStyle = lit ? (on > .5 ? (on > .8 ? '#bfe4ff' : '#ffd590') : '#05060a') : (on > .5 ? '#3d5872' : '#2b3c52');
-      g.fillRect(i * 32 + 5, j * 32 + 7, 22, 19);
-    }
-  });
-  const windowMat = new THREE.MeshStandardMaterial({vertexColors: true, map: windowTex(false), emissive: 0xffffff, emissiveMap: windowTex(true), emissiveIntensity: 0, roughness: .45, metalness: .25});
-  const solidMat = new THREE.MeshLambertMaterial({vertexColors: true});
-  const roofMat = new THREE.MeshLambertMaterial({vertexColors: true});
+  const facade = facadeTextures(rnd);
+  const windowMat = weathered(new THREE.MeshStandardMaterial({vertexColors: true, map: facade.map, emissive: 0xffffff, emissiveMap: facade.lit, emissiveIntensity: 0, roughness: .6, metalness: .1}));
+  const solidMat = weathered(new THREE.MeshLambertMaterial({vertexColors: true}));
+  const roofMat = weathered(new THREE.MeshLambertMaterial({vertexColors: true}));
   const glowMat = new THREE.MeshBasicMaterial({vertexColors: true});
   addBatch(solid, solidMat);
   addBatch(roof, roofMat);
   addBatch(windows, windowMat);
   addBatch(glow, glowMat, false);
-  const asphaltTex = canvasTexture(128, 128, (g, w, h) => speckle(g, w, h, 62, 26, 900));
-  addBatch(asphalt, new THREE.MeshStandardMaterial({map: asphaltTex, roughness: .85, polygonOffset: true, polygonOffsetFactor: -3}), false).receiveShadow = true;
+  addBatch(asphalt, paveMat, false).receiveShadow = true;
 
   const tmp = new THREE.Color();
   return {
     setSeason(key) {
       const s = SEASONS[key], winter = key === 'winter';
+      season = s;
       paintTerrain(s);
+      dressGrass();
+      kit.setSeason(key);
       for (const f of forest) {
         const palette = s[f.kind];
         f.list.forEach((t, i) => f.meshes[1].setColorAt(i, tmp.set(palette[t.c * palette.length | 0])));
         f.meshes[1].instanceColor.needsUpdate = true;
       }
       paddyMat.color.set(s.paddy);
-      water.material.color.set(winter ? 0x41657d : 0x2a6f8f);
+      water.material.color.set(winter ? 0x34505f : 0x1d3c46);
       roofMat.vertexColors = !winter; roofMat.color.set(winter ? 0xe6ecf2 : 0xffffff); roofMat.needsUpdate = true;
-      roadMat.color.set(winter ? 0xc6d0da : 0xffffff);
+      for (const m of [roadMat, paveMat]) m.userData.snow.value = winter ? 1 : 0;
     },
     setLight(night, season, haze, amount) {
-      windowMat.emissiveIntensity = night * 1.1;
-      glowMat.color.setScalar(.45 + night * .75);
-      signMats.forEach(m => m.color.setScalar(.6 + night * .5));
+      windowMat.emissiveIntensity = night * .8;
+      glowMat.color.setScalar(.28 + night * 1.5);
+      signMats.forEach(m => m.color.setScalar(.6 + night * 1.1));
+      // Rain-slick streets after dark.
+      for (const m of [roadMat, paveMat]) m.userData.wet.value = night > .5 && season !== SEASONS.winter ? .8 : 0;
       stripeMat.color.set(night > .5 ? 0x7fb4ff : 0x1f5fd0);
       paintPeaks(season, haze, amount);
     },
+    setDetail(amount) { turf = amount; dressGrass(); },
     update(dt, x, z, drawDist, car) {
+      grass.update(car.x, car.z);
+      ripples.offset.x = (ripples.offset.x + dt * .03) % 1; ripples.offset.y = (ripples.offset.y + dt * .017) % 1;
       train.position.z += 55 * dt;
       if (train.position.z > 900) train.position.z = -620;
       train.visible = train.position.z < 780;
       for (const f of forest) {
         const d = Math.hypot(f.x - x, f.z - z) - f.r;
-        for (const m of f.meshes) { m.visible = d < drawDist; m.castShadow = d < 70; }
+        const [trunk, crown] = f.meshes, k = kit.kinds[f.kind];
+        crown.visible = d < drawDist; trunk.visible = d < Math.min(drawDist, 240);
+        crown.geometry = d < 80 ? k.near : k.far;
+        trunk.castShadow = crown.castShadow = d < 45;
       }
       for (const c of cones) {
         const p = c.m.position;

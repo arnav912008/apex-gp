@@ -1,6 +1,8 @@
 # Nippon Drift
 
-A mobile open-world driving and drifting game set on a Japan-inspired island, built with Three.js. All scenery and sound is generated in code.
+A mobile open-world driving and drifting game set on a Japan-inspired island, built with Three.js. Scenery and sound are generated in code. When online, the game also downloads CC0 photographed skies and road, grass and rock textures from [Poly Haven](https://polyhaven.com); without them it uses the generated versions.
+
+If the frame rate drops, the game lowers its own detail. You can also pick Low, Medium or High under Graphics.
 
 - **8 places:** Neon City, Sakura Avenue, Lake Kagami, Drift Yard, Torii Path, Hoshi Pass Summit, Bamboo Grove, Sunset Coast
 - **4 seasons** (winter roads have less grip) and day, sunset or night

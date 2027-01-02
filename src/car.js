@@ -4,55 +4,136 @@ import {height, onPavement, inBounds, collide} from './world.js';
 
 export const PAINTS = [['Crimson', 0xc41226], ['Pearl', 0xeeeae4], ['Midnight', 0x1b2a6b], ['Sakura', 0xff6fa5], ['Lime', 0x86d11c], ['Black', 0x121216]];
 
-function profile(points, width, bevel, material) {
-  const shape = new THREE.Shape(points.map(([z, y]) => new THREE.Vector2(z, y)));
-  const g = new THREE.ExtrudeGeometry(shape, {depth: width - bevel * 2, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 3});
-  g.translate(0, 0, -(width - bevel * 2) / 2);
-  g.rotateY(-Math.PI / 2); // shape x runs along the car's length
-  return new THREE.Mesh(g, material);
+// Skins a series of cross-sections (left-right mirrored) into one smooth shell.
+function loft(stations, material, caps = true) {
+  const rings = stations.map(([z, half]) => [...half.map(([x, y]) => [x, y, z]), ...half.slice(1, -1).reverse().map(([x, y]) => [-x, y, z])]);
+  const n = rings[0].length, pos = rings.flat(2), idx = [];
+  for (let i = 0; i < rings.length - 1; i++) for (let j = 0; j < n; j++) {
+    const a = i * n + j, b = i * n + (j + 1) % n, c = a + n, d = b + n;
+    idx.push(a, b, d, a, d, c);
+  }
+  const shell = new THREE.BufferGeometry();
+  shell.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  shell.setIndex(idx);
+  shell.computeVertexNormals();
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(shell, material));
+  if (caps) for (const [ring, front] of [[rings[0], false], [rings[rings.length - 1], true]]) {
+    const mid = ring.reduce((m, p) => [0, m[1] + p[1] / n, p[2]], [0, 0, 0]), flat = [];
+    for (let j = 0; j < n; j++) {
+      const a = ring[j], b = ring[(j + 1) % n];
+      flat.push(...mid, ...(front ? a : b), ...(front ? b : a));
+    }
+    const cap = new THREE.BufferGeometry();
+    cap.setAttribute('position', new THREE.Float32BufferAttribute(flat, 3));
+    cap.computeVertexNormals();
+    g.add(new THREE.Mesh(cap, material));
+  }
+  return g;
+}
+// Piecewise-linear value along the car's length.
+const along = (keys, z) => {
+  const i = Math.max(1, keys.findIndex(k => k[0] >= z));
+  const [a, b] = [keys[i - 1], keys[i]];
+  return a[1] + (b[1] - a[1]) * Math.min(1, Math.max(0, (z - a[0]) / (b[0] - a[0])));
+};
+const WIDTH = [[-2.22, .84], [-1.9, .93], [-1.38, .98], [-.6, .89], [.4, .89], [1.38, .96], [1.9, .89], [2.22, .68]];
+const DECK = [[-2.22, .9], [-1.9, .99], [-1.38, .98], [-.6, .94], [.6, .93], [1.38, .91], [1.9, .75], [2.22, .55]];
+const ROOF = [[-1.55, .97], [-.75, 1.34], [-.25, 1.4], [.2, 1.34], [1.0, .91]];
+const AXLE = 1.38, ARCH = .48;
+
+function shellBody(paint) {
+  const stations = [];
+  for (let i = 0; i <= 72; i++) {
+    const z = -2.22 + i / 72 * 4.44, w = along(WIDTH, z), top = along(DECK, z);
+    const dz = Math.min(Math.abs(z - AXLE), Math.abs(z + AXLE));
+    const arch = dz < ARCH ? .4 + Math.sqrt(ARCH * ARCH - dz * dz) : 0;
+    const low = Math.max(.27, arch), belt = Math.max(top - .03, arch + .07);
+    stations.push([z, [[0, .27], [arch ? .6 : w * .84, .27], [w * .97, low], [w, Math.max(low + .03, .58)], [w * .975, Math.max(low + .05, belt - .14)],
+      [w * .9, belt - .02], [w * .68, belt], [w * .36, Math.max(top, belt - .04) + .015], [0, Math.max(top, belt - .04) + .025]]]);
+  }
+  return loft(stations, paint);
+}
+function cabin(glass, paint) {
+  const stations = [], roof = [];
+  for (let i = 0; i <= 32; i++) {
+    const z = -1.55 + i / 32 * 2.55, y = along(ROOF, z), base = along(DECK, z) - .06, rise = Math.max(0, y - base);
+    const half = .76 - rise * .38;
+    stations.push([z, [[0, base], [.76, base], [half + .03, y - rise * .12], [half * .82, y], [0, y + .025]]]);
+    if (z >= -.8 && z <= .24) roof.push([z, [[0, y + .01], [half * .83, y + .008], [half * .72, y + .024], [0, y + .045]]]);
+  }
+  const g = new THREE.Group();
+  g.add(loft(stations, glass), loft(roof, paint));
+  return g;
+}
+
+function contactShade() {
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 128;
+  const g = c.getContext('2d');
+  g.filter = 'blur(7px)';
+  g.fillStyle = 'rgba(0,0,0,.75)';
+  g.beginPath(); g.roundRect(13, 14, 38, 100, 14); g.fill();
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(3, 5.8).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -5}));
+  m.position.y = .02;
+  return m;
 }
 
 export function createCar() {
   const group = new THREE.Group(), body = new THREE.Group();
   group.add(body);
-  const paint = new THREE.MeshStandardMaterial({color: PAINTS[0][1], roughness: .22, metalness: .55});
-  const glass = new THREE.MeshStandardMaterial({color: 0x0b1420, roughness: .05, metalness: .9});
-  const dark = new THREE.MeshStandardMaterial({color: 0x111114, roughness: .7});
-  const chrome = new THREE.MeshStandardMaterial({color: 0xc9ced6, roughness: .25, metalness: .9});
+  const paint = new THREE.MeshPhysicalMaterial({color: PAINTS[0][1], roughness: .34, metalness: .55, clearcoat: 1, clearcoatRoughness: .04, side: THREE.DoubleSide});
+  const glass = new THREE.MeshPhysicalMaterial({color: 0x0a1016, roughness: .04, metalness: .9, side: THREE.DoubleSide});
+  const dark = new THREE.MeshStandardMaterial({color: 0x101012, roughness: .65});
+  const rubber = new THREE.MeshStandardMaterial({color: 0x151516, roughness: .92});
+  const chrome = new THREE.MeshStandardMaterial({color: 0xaeb3ba, roughness: .22, metalness: 1});
+  const caliper = new THREE.MeshStandardMaterial({color: 0x9c1f1a, roughness: .4, metalness: .3});
   const head = new THREE.MeshBasicMaterial({color: 0xfff6d8});
   const tail = new THREE.MeshBasicMaterial({color: 0x8a0a10});
-  const box = (w, h, d, mat, x, y, z) => {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-    m.position.set(x, y, z); body.add(m);
+  const plate = new THREE.MeshStandardMaterial({color: 0xd8d8d0, roughness: .5});
+  const add = (parent, geo, mat, x, y, z, ry = 0, rx = 0) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z); m.rotation.set(rx, ry, 0); parent.add(m); return m;
   };
-  body.add(profile([[-2.15,.42],[2.05,.38],[2.22,.55],[2.12,.74],[1.0,.92],[-1.45,1.0],[-2.18,.95],[-2.24,.6]], 1.86, .12, paint));
-  body.add(profile([[-1.3,.95],[.95,.9],[.2,1.36],[-.65,1.38]], 1.56, .08, glass));
-  body.add(profile([[-.8,1.34],[.18,1.33],[.05,1.43],[-.62,1.45]], 1.5, .04, paint));
-  box(1.9, .14, 4.1, dark, 0, .36, 0);
-  box(1.75, .06, .42, paint, 0, 1.28, -2.0);
+  const box = (w, h, d, mat, x, y, z, ry, rx) => add(body, new THREE.BoxGeometry(w, h, d), mat, x, y, z, ry, rx);
+  body.add(shellBody(paint), cabin(glass, paint));
+  box(1.2, .22, 4.0, dark, 0, .37, 0);       // floor, closes the wheel wells
+  box(1.5, .09, .3, dark, 0, .27, 2.16);     // front splitter
+  box(1.55, .18, .22, dark, 0, .34, -2.17);  // diffuser
+  box(1.72, .045, .34, paint, 0, 1.24, -1.98, 0, -.08);
+  box(.9, .2, .04, dark, 0, .46, 2.225);
+  box(1.44, .16, .03, dark, 0, .76, -2.232);
+  box(.5, .15, .03, plate, 0, .55, -2.25);
   for (const s of [-1, 1]) {
-    box(.1, .3, .25, dark, s * .6, 1.1, -1.98);
-    box(.46, .13, .1, head, s * .58, .66, 2.25);
-    box(.52, .14, .08, tail, s * .55, .82, -2.33);
-    box(.22, .14, .2, paint, s * 1.0, 1.05, .72);
-    box(.16, .16, .22, chrome, s * .55, .42, -2.3);
+    box(.05, .28, .2, dark, s * .62, 1.09, -1.96);
+    box(.34, .07, .14, head, s * .45, .57, 2.18, s * .25);
+    box(.5, .08, .04, tail, s * .43, .76, -2.25);
+    box(.2, .12, .16, paint, s * .95, 1.02, .78);
+    box(.12, .05, .06, dark, s * .84, .99, .8);
+    box(.06, .1, 1.7, dark, s * .89, .34, 0);
+    add(body, new THREE.CylinderGeometry(.08, .08, .16, 12).rotateX(Math.PI / 2), chrome, s * .5, .34, -2.28);
   }
-  box(1.0, .18, .08, dark, 0, .55, 2.32);
-  const tire = new THREE.CylinderGeometry(.4, .4, .32, 22).rotateZ(Math.PI / 2);
-  const rim = new THREE.CylinderGeometry(.27, .27, .34, 18).rotateZ(Math.PI / 2);
+  const tyre = new THREE.LatheGeometry([[.27, -.15], [.36, -.16], [.395, -.12], [.405, 0], [.395, .12], [.36, .16], [.27, .15]].map(p => new THREE.Vector2(...p)), 32).rotateZ(Math.PI / 2);
+  const lip = new THREE.TorusGeometry(.275, .022, 8, 32).rotateY(Math.PI / 2);
+  const disc = new THREE.CylinderGeometry(.22, .22, .04, 24).rotateZ(Math.PI / 2);
+  const hub = new THREE.CylinderGeometry(.07, .07, .08, 12).rotateZ(Math.PI / 2);
+  const spoke = new THREE.BoxGeometry(.04, .24, .045).translate(0, .15, 0);
   const wheels = [];
-  for (const z of [1.38, -1.38]) for (const s of [-1, 1]) {
+  for (const z of [AXLE, -AXLE]) for (const s of [-1, 1]) {
     const pivot = new THREE.Group(), spin = new THREE.Group();
-    pivot.position.set(s * .93, .4, z);
-    spin.add(new THREE.Mesh(tire, dark), new THREE.Mesh(rim, dark));
-    for (let k = 0; k < 5; k++) {
-      const spoke = new THREE.Mesh(new THREE.BoxGeometry(.36, .5, .06), chrome);
-      spoke.rotation.x = k * Math.PI / 5; spin.add(spoke);
-    }
+    pivot.position.set(s * .85, .4, z);
+    add(spin, tyre, rubber, 0, 0, 0);
+    add(spin, lip, chrome, s * .155, 0, 0);
+    add(spin, disc, chrome, s * .03, 0, 0);
+    add(spin, hub, chrome, s * .14, 0, 0);
+    for (let k = 0; k < 5; k++) for (const twin of [-.13, .13]) add(spin, spoke, chrome, s * .135, 0, 0).rotation.x = k * Math.PI * .4 + twin;
+    add(pivot, new THREE.BoxGeometry(.07, .15, .1), caliper, s * .08, .1, -.15);
     pivot.add(spin); group.add(pivot);
     wheels.push({pivot, spin, front: z > 0});
   }
-  group.traverse(o => { if (o.isMesh) o.castShadow = true; });
+  group.traverse(o => { if (o.isMesh) o.castShadow = o.receiveShadow = true; });
+  group.add(contactShade());
   const beam = new THREE.SpotLight(0xfff0cc, 0, 90, .5, .6, 1);
   beam.position.set(0, 1, 2); beam.target.position.set(0, -.5, 20);
   group.add(beam, beam.target);
@@ -146,6 +227,6 @@ export function animateCar(model, dt, night) {
     w.spin.rotation.x += c.u * dt / .4;
     if (w.front) w.pivot.rotation.y = c.drifting ? Math.max(-.6, Math.min(.6, -c.slip * .9)) : -c.steer * .45;
   }
-  model.tail.color.set(c.braking ? 0xff2b30 : night > .5 ? 0xc0141c : 0x8a0a10);
+  model.tail.color.set(c.braking ? 0xff2b30 : night > .5 ? 0xc0141c : 0x8a0a10).multiplyScalar(c.braking ? 2.4 : 1 + night);
   model.beam.intensity = night * 90;
 }

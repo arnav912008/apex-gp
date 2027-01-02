@@ -3,6 +3,10 @@ import {buildWorld, height, roadPaths, nearestRoadPoint, PLACES, SEASONS} from '
 import {createCar, car, place, drive, animateCar, PAINTS} from './car.js';
 import {initAudio, suspendAudio, updateSound, burst, chime} from './audio.js';
 import {initInput, readInput, releaseAll, enableTilt} from './input.js';
+import {createFilm} from './post.js';
+import {loadSky} from './textures.js';
+import {wind} from './nature.js';
+import {HDRLoader} from '../vendor/three.module.min.js';
 
 const $ = id => document.getElementById(id);
 const store = {
@@ -54,7 +58,7 @@ const skyMat = new THREE.ShaderMaterial({
       col += sunColor * (pow(s, 900.) * 2.5 + pow(s, 12.) * .28);
       if (d.y > 0.) {
         vec2 p = d.xz / (d.y + .12) * 1.6 + vec2(time * .006, 0.);
-        float c = noise(p) * .55 + noise(p * 2.3) * .3 + noise(p * 5.1) * .15;
+        float c = noise(p) * .5 + noise(p * 2.3) * .27 + noise(p * 5.1) * .14 + noise(p * 11.) * .06 + noise(p * 23.) * .03;
         col = mix(col, horizon * .5 + sunColor * .35 + vec3(.35) * (1. - night), smoothstep(.52, .78, c) * smoothstep(0., .25, d.y) * (.85 - night * .7));
         col += night * step(.997, hash(floor(d.xz / (d.y + .3) * 230.))) * d.y;
       }
@@ -63,6 +67,7 @@ const skyMat = new THREE.ShaderMaterial({
       #include <colorspace_fragment>
     }`,
 });
+const film = createFilm(renderer, scene, camera);
 const sky = new THREE.Mesh(new THREE.SphereGeometry(6000, 32, 16), skyMat);
 sky.frustumCulled = false;
 sky.renderOrder = -1;
@@ -73,9 +78,9 @@ const model = createCar();
 scene.add(model.group);
 
 const TIMES = {
-  day: {name: 'Day', top: 0x2f6fc4, horizon: 0xbcd6ee, sun: 0xfff1d6, power: 2.3, hemi: 1.1, dir: [.45, .75, .35], night: 0, haze: .3, exposure: 1},
-  sunset: {name: 'Sunset', top: 0x33407a, horizon: 0xf6a36b, sun: 0xffa050, power: 2.1, hemi: .75, dir: [-.75, .2, -.35], night: .35, haze: .28, exposure: 1.05},
-  night: {name: 'Night', top: 0x03061a, horizon: 0x1b2850, sun: 0x8fa8ff, power: .55, hemi: .4, dir: [.3, .55, -.6], night: 1, haze: .55, exposure: 1.15},
+  day: {name: 'Day', top: 0x3d6ea8, horizon: 0xb4c6d6, sun: 0xffedd0, power: 3.4, hemi: .75, dir: [.5, .68, .42], night: 0, haze: .14, exposure: 1},
+  sunset: {name: 'Sunset', top: 0x374270, horizon: 0xd9956c, sun: 0xff9c52, power: 3.2, hemi: .6, dir: [-.75, .22, -.35], night: .35, haze: .28, exposure: 1.08},
+  night: {name: 'Night', top: 0x03061a, horizon: 0x18233f, sun: 0x8fa8ff, power: 1.3, hemi: 1.3, dir: [.3, .55, -.6], night: 1, haze: .55, exposure: 1.4},
 };
 const light = () => TIMES[opt.time];
 const pmrem = new THREE.PMREMGenerator(renderer);
@@ -112,20 +117,38 @@ function updateWeather(dt, t) {
 }
 
 /* ---------- settings ---------- */
-const QUALITY = {low: {ratio: 1, shadows: false, far: 600}, medium: {ratio: 1.4, shadows: true, far: 1000}, high: {ratio: 2, shadows: true, far: 1700}};
+const QUALITY = {low: {ratio: 1, shadows: false, far: 600, grass: 0, film: false}, medium: {ratio: 1.3, shadows: true, far: 900, grass: .55, film: true}, high: {ratio: 2, shadows: true, far: 1700, grass: 1, film: true}};
+// Steps the picture down on its own when a phone can't keep up.
+let ease = 0, frames = 0, spent = 0;
+const pixelRatio = () => Math.min(devicePixelRatio || 1, QUALITY[opt.quality].ratio) * (ease ? .8 : 1);
 function resize() {
   renderer.setSize(innerWidth, innerHeight, false);
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
+  film.resize(innerWidth, innerHeight, pixelRatio());
+}
+function applyDetail() {
+  const q = QUALITY[opt.quality];
+  renderer.setPixelRatio(pixelRatio());
+  world.setDetail(ease > 1 ? 0 : q.grass);
+  film.enable(q.film && ease < 3);
+  resize();
+}
+function watchSpeed(dt) {
+  if (state !== 'play' || document.hidden) return;
+  frames++; spent += dt;
+  if (spent < 4) return;
+  if (frames / spent < 38 && ease < 3) { ease++; applyDetail(); }
+  frames = spent = 0;
 }
 function applyQuality() {
   const q = QUALITY[opt.quality];
-  renderer.setPixelRatio(Math.min(devicePixelRatio || 1, q.ratio));
+  ease = frames = spent = 0;
   renderer.shadowMap.enabled = q.shadows;
   sun.castShadow = q.shadows;
   scene.fog.near = q.far * .12; scene.fog.far = q.far;
   scene.traverse(o => { if (o.material) [].concat(o.material).forEach(m => m.needsUpdate = true); });
-  resize();
+  applyDetail();
 }
 function applyLook() {
   const t = light(), s = SEASONS[opt.season];
@@ -146,6 +169,10 @@ function applyLook() {
   flakeMat.size = opt.season === 'winter' ? .16 : opt.season === 'summer' ? .18 : .24;
   world.setSeason(opt.season);
   world.setLight(t.night, opt.season, horizon, t.haze);
+  film.bloom(t.night > .5 ? .28 : .1 + t.night * .35);
+  sunDir.set(...t.dir).normalize();
+  sky.visible = true;
+  scene.background = null;
   // Reflections on the car and water come from the sky itself.
   const envScene = new THREE.Scene();
   envScene.add(new THREE.Mesh(sky.geometry, skyMat));
@@ -154,6 +181,27 @@ function applyLook() {
   scene.environmentIntensity = t.night > .5 ? .5 : .6;
   if (envTarget) envTarget.dispose();
   envTarget = next;
+  usePhotoSky(++lookId);
+}
+const sunDir = new THREE.Vector3(), skyLoader = new HDRLoader();
+let lookId = 0;
+async function usePhotoSky(id) {
+  const t = light();
+  const photo = await loadSky(opt.season === 'winter' && opt.time === 'day' ? 'overcast' : opt.time, skyLoader);
+  if (!photo || id !== lookId) return;
+  sky.visible = false;
+  scene.background = photo.texture;
+  scene.backgroundIntensity = photo.scale * (t.night > .5 ? .35 : 1);
+  const next = pmrem.fromEquirectangular(photo.texture);
+  scene.environment = next.texture;
+  scene.environmentIntensity = photo.scale * (t.night > .5 ? .5 : .65);
+  envTarget.dispose();
+  envTarget = next;
+  if (t.night < .5) {
+    sunDir.copy(photo.dir);
+    scene.fog.color.copy(photo.horizon);
+    world.setLight(t.night, opt.season, photo.horizon, t.haze);
+  }
 }
 
 /* ---------- effects ---------- */
@@ -428,6 +476,10 @@ function updateCamera(dt) {
   if (!camPos || camMode === 2) camPos = (camPos || new THREE.Vector3()).copy(eye);
   else camPos.lerp(eye, Math.min(1, dt * 14));
   camera.position.copy(camPos);
+  // Road buzz: a little at speed, more on grass.
+  const buzz = state === 'play' ? Math.min(1, speed / 60) * (car.offroad ? .045 : .012) : 0;
+  camera.position.x += (Math.random() - .5) * buzz;
+  camera.position.y += (Math.random() - .5) * buzz;
   camera.lookAt(look);
   camera.fov = (portrait ? 78 : 62) + Math.min(14, speed * .22);
   camera.updateProjectionMatrix();
@@ -445,7 +497,9 @@ function frame(now) {
   updateWeather(dt, elapsed);
   skyMat.uniforms.time.value = elapsed;
   sky.position.copy(camera.position);
-  const [sx, sy, sz] = light().dir;
+  wind.value = elapsed;
+  watchSpeed(dt);
+  const {x: sx, y: sy, z: sz} = sunDir;
   sun.position.set(car.x + sx * 180, car.y + sy * 180, car.z + sz * 180);
   sun.target.position.set(car.x, car.y, car.z);
   if (state === 'play') {
@@ -458,7 +512,7 @@ function frame(now) {
     }
   }
   updateSound(opt.sound && state === 'play', car, !!input?.gas, opt.season, light().night);
-  renderer.render(scene, camera);
+  film.render(elapsed, state === 'play' ? Math.hypot(car.vx, car.vz) : 0);
 }
 
 place(PLACES[0].x, PLACES[0].z, PLACES[0].h);
