@@ -128,10 +128,10 @@ export function treeKit() {
 
 // Tufts live in a wrapped grid of cells, so one instanced mesh follows the car.
 export function createGrass(scene, allowed, height) {
-  const CELL = 9, GRID = 11, PER = 240;
+  const CELL = 9, GRID = 9, PER = 130;
   const pos = [], nor = [], col = [];
-  for (let b = 0; b < 7; b++) {
-    const a = b / 7 * 6.283 + rnd(), lean = .08 + rnd() * .2, h = .2 + rnd() * .22, w = .014;
+  for (let b = 0; b < 5; b++) {
+    const a = b / 5 * 6.283 + rnd(), lean = .08 + rnd() * .2, h = .2 + rnd() * .22, w = .02;
     const ox = Math.cos(a) * rnd() * .14, oz = Math.sin(a) * rnd() * .14, sx = -Math.sin(a) * w, sz = Math.cos(a) * w;
     const mid = [ox + Math.cos(a) * lean * .35, h * .62, oz + Math.sin(a) * lean * .35];
     const tip = [ox + Math.cos(a) * lean, h, oz + Math.sin(a) * lean];
@@ -197,7 +197,7 @@ export function createGrass(scene, allowed, height) {
       centre.value.set(x, z);
       reach.value = (GRID - 1) / 2 * CELL;
       const mx = Math.floor(x / CELL), mz = Math.floor(z / CELL), half = (GRID - 1) / 2;
-      let budget = 24; // spread the work over a few frames after a jump
+      let budget = 3; // spread the work over a few frames after a jump
       for (let dz = -half; dz <= half && budget; dz++) for (let dx = -half; dx <= half && budget; dx++) {
         const cx = mx + dx, cz = mz + dz, slot = ((cz % GRID + GRID) % GRID) * GRID + (cx % GRID + GRID) % GRID;
         const key = cx + ',' + cz;

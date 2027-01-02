@@ -4,6 +4,32 @@ import {height, onPavement, inBounds, collide} from './world.js';
 
 export const PAINTS = [['Crimson', 0xc41226], ['Pearl', 0xeeeae4], ['Midnight', 0x1b2a6b], ['Sakura', 0xff6fa5], ['Lime', 0x86d11c], ['Black', 0x121216]];
 
+// Smooth shading across gentle curves, hard edges where panels meet at an angle.
+function creased(indexed) {
+  const g = indexed.toNonIndexed(), p = g.attributes.position;
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  const faces = [], shared = new Map(), key = i => `${p.getX(i).toFixed(3)},${p.getY(i).toFixed(3)},${p.getZ(i).toFixed(3)}`;
+  for (let i = 0; i < p.count; i += 3) {
+    a.fromBufferAttribute(p, i); b.fromBufferAttribute(p, i + 1); c.fromBufferAttribute(p, i + 2);
+    const n = c.sub(b).cross(a.sub(b)).clone(), unit = n.clone().normalize();
+    faces.push(unit);
+    for (let k = i; k < i + 3; k++) {
+      const id = key(k);
+      if (!shared.has(id)) shared.set(id, []);
+      shared.get(id).push({n, unit});
+    }
+  }
+  const normals = [], sum = new THREE.Vector3();
+  for (let i = 0; i < p.count; i++) {
+    const face = faces[i / 3 | 0];
+    sum.set(0, 0, 0);
+    for (const o of shared.get(key(i))) if (o.unit.dot(face) > .8) sum.add(o.n);
+    sum.normalize();
+    normals.push(sum.x, sum.y, sum.z);
+  }
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  return g;
+}
 // Skins a series of cross-sections (left-right mirrored) into one smooth shell.
 function loft(stations, material, caps = true) {
   const rings = stations.map(([z, half]) => [...half.map(([x, y]) => [x, y, z]), ...half.slice(1, -1).reverse().map(([x, y]) => [-x, y, z])]);
@@ -15,9 +41,8 @@ function loft(stations, material, caps = true) {
   const shell = new THREE.BufferGeometry();
   shell.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   shell.setIndex(idx);
-  shell.computeVertexNormals();
   const g = new THREE.Group();
-  g.add(new THREE.Mesh(shell, material));
+  g.add(new THREE.Mesh(creased(shell), material));
   if (caps) for (const [ring, front] of [[rings[0], false], [rings[rings.length - 1], true]]) {
     const mid = ring.reduce((m, p) => [0, m[1] + p[1] / n, p[2]], [0, 0, 0]), flat = [];
     for (let j = 0; j < n; j++) {
@@ -101,18 +126,18 @@ export function createCar() {
   box(1.2, .22, 4.0, dark, 0, .37, 0);       // floor, closes the wheel wells
   box(1.5, .09, .3, dark, 0, .27, 2.16);     // front splitter
   box(1.55, .18, .22, dark, 0, .34, -2.17);  // diffuser
-  box(1.72, .045, .34, paint, 0, 1.24, -1.98, 0, -.08);
+  box(1.52, .05, .2, paint, 0, .935, -2.13, 0, -.12); // lip spoiler
   box(.9, .2, .04, dark, 0, .46, 2.225);
-  box(1.44, .16, .03, dark, 0, .76, -2.232);
-  box(.5, .15, .03, plate, 0, .55, -2.25);
+  box(1.66, .3, .05, dark, 0, .42, -2.22);    // rear bumper
+  box(1.5, .14, .03, dark, 0, .74, -2.228);   // light housing
+  box(.46, .13, .02, plate, 0, .52, -2.252);
   for (const s of [-1, 1]) {
-    box(.05, .28, .2, dark, s * .62, 1.09, -1.96);
     box(.34, .07, .14, head, s * .45, .57, 2.18, s * .25);
-    box(.5, .08, .04, tail, s * .43, .76, -2.25);
-    box(.2, .12, .16, paint, s * .95, 1.02, .78);
-    box(.12, .05, .06, dark, s * .84, .99, .8);
+    box(.44, .055, .02, tail, s * .48, .74, -2.248);
+    box(.2, .11, .16, paint, s * .93, 1.01, .78);
+    box(.12, .05, .06, dark, s * .83, .99, .8);
     box(.06, .1, 1.7, dark, s * .89, .34, 0);
-    add(body, new THREE.CylinderGeometry(.08, .08, .16, 12).rotateX(Math.PI / 2), chrome, s * .5, .34, -2.28);
+    add(body, new THREE.CylinderGeometry(.065, .065, .1, 12).rotateX(Math.PI / 2), chrome, s * .56, .36, -2.23);
   }
   const tyre = new THREE.LatheGeometry([[.27, -.15], [.36, -.16], [.395, -.12], [.405, 0], [.395, .12], [.36, .16], [.27, .15]].map(p => new THREE.Vector2(...p)), 32).rotateZ(Math.PI / 2);
   const lip = new THREE.TorusGeometry(.275, .022, 8, 32).rotateY(Math.PI / 2);
@@ -217,7 +242,7 @@ export function drive(dt, input, winter) {
 export function animateCar(model, dt, night) {
   const c = car, fx = Math.sin(c.h), fz = Math.cos(c.h);
   const at = (f, r) => Math.max(height(c.x + fx * f - fz * r, c.z + fz * f + fx * r), -.4);
-  const pitch = Math.atan2(at(1.4, 0) - at(-1.4, 0), 2.8), roll = Math.atan2(at(0, 1) - at(0, -1), 2);
+  const pitch = Math.atan2(at(1.4, 0) - at(-1.4, 0), 2.8), roll = Math.atan2(at(0, -1) - at(0, 1), 2);
   model.group.position.set(c.x, (at(1.4, 0) + at(-1.4, 0)) / 2 + .14, c.z);
   model.group.rotation.set(-pitch, c.h, roll, 'YXZ');
   // Body lean and squat.

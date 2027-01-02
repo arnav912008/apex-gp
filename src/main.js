@@ -16,7 +16,7 @@ const store = {
 const coarse = matchMedia('(pointer:coarse)').matches;
 const opt = {
   season: store.get('season', 'spring'), time: store.get('time', 'day'), tilt: store.get('tilt', false),
-  autoGas: store.get('autoGas', true), paint: store.get('paint', 0), quality: store.get('quality', coarse ? 'medium' : 'high'), sound: store.get('sound', true),
+  autoGas: store.get('autoGas', true), paint: store.get('paint', 0), quality: store.get('quality', 'medium'), sound: store.get('sound', true),
 };
 const found = new Set(store.get('found', []));
 let total = store.get('score', 0), bestCombo = store.get('combo', 0);
@@ -117,10 +117,10 @@ function updateWeather(dt, t) {
 }
 
 /* ---------- settings ---------- */
-const QUALITY = {low: {ratio: 1, shadows: false, far: 600, grass: 0, film: false}, medium: {ratio: 1.3, shadows: true, far: 900, grass: .55, film: true}, high: {ratio: 2, shadows: true, far: 1700, grass: 1, film: true}};
+const QUALITY = {low: {ratio: 1, shadows: false, far: 600, grass: 0, film: false}, medium: {ratio: 1.25, shadows: true, far: 750, grass: .6, film: false}, high: {ratio: 1.5, shadows: true, far: 1500, grass: 1, film: true}};
 // Steps the picture down on its own when a phone can't keep up.
 let ease = 0, frames = 0, spent = 0;
-const pixelRatio = () => Math.min(devicePixelRatio || 1, QUALITY[opt.quality].ratio) * (ease ? .8 : 1);
+const pixelRatio = () => Math.min(devicePixelRatio || 1, QUALITY[opt.quality].ratio) * [1, .8, .7, .6][ease];
 function resize() {
   renderer.setSize(innerWidth, innerHeight, false);
   camera.aspect = innerWidth / innerHeight;
@@ -131,21 +131,24 @@ function applyDetail() {
   const q = QUALITY[opt.quality];
   renderer.setPixelRatio(pixelRatio());
   world.setDetail(ease > 1 ? 0 : q.grass);
-  film.enable(q.film && ease < 3);
+  film.enable(q.film && !ease);
+  const shadows = q.shadows && ease < 2;
+  if (renderer.shadowMap.enabled !== shadows) {
+    renderer.shadowMap.enabled = sun.castShadow = shadows;
+    scene.traverse(o => { if (o.material) [].concat(o.material).forEach(m => m.needsUpdate = true); });
+  }
   resize();
 }
 function watchSpeed(dt) {
   if (state !== 'play' || document.hidden) return;
   frames++; spent += dt;
-  if (spent < 4) return;
-  if (frames / spent < 38 && ease < 3) { ease++; applyDetail(); }
+  if (spent < 2) return;
+  if (frames / spent < 45 && ease < 3) { ease++; applyDetail(); }
   frames = spent = 0;
 }
 function applyQuality() {
   const q = QUALITY[opt.quality];
   ease = frames = spent = 0;
-  renderer.shadowMap.enabled = q.shadows;
-  sun.castShadow = q.shadows;
   scene.fog.near = q.far * .12; scene.fog.far = q.far;
   scene.traverse(o => { if (o.material) [].concat(o.material).forEach(m => m.needsUpdate = true); });
   applyDetail();
@@ -166,7 +169,7 @@ function applyLook() {
   hemi.groundColor.set(opt.season === 'winter' ? 0xaab4c4 : 0x5a5040);
   renderer.toneMappingExposure = t.exposure;
   flakeMat.color.set(t.night > .5 && opt.season === 'summer' ? 0xd8ff6a : s.particle);
-  flakeMat.size = opt.season === 'winter' ? .16 : opt.season === 'summer' ? .18 : .24;
+  flakeMat.size = opt.season === 'winter' ? .1 : opt.season === 'summer' ? .14 : .13;
   world.setSeason(opt.season);
   world.setLight(t.night, opt.season, horizon, t.haze);
   film.bloom(t.night > .5 ? .28 : .1 + t.night * .35);
@@ -473,13 +476,11 @@ function updateCamera(dt) {
     eye.y = Math.max(eye.y, height(eye.x, eye.z) + 1.4, 1.2);
     look.set(car.x + Math.sin(camH) * 4, car.y + 1.1, car.z + Math.cos(camH) * 4);
   }
+  // Smooth the offset from the car, not the position, so the car stays steady on screen at any frame rate.
+  eye.x -= car.x; eye.y -= car.y; eye.z -= car.z;
   if (!camPos || camMode === 2) camPos = (camPos || new THREE.Vector3()).copy(eye);
-  else camPos.lerp(eye, Math.min(1, dt * 14));
-  camera.position.copy(camPos);
-  // Road buzz: a little at speed, more on grass.
-  const buzz = state === 'play' ? Math.min(1, speed / 60) * (car.offroad ? .045 : .012) : 0;
-  camera.position.x += (Math.random() - .5) * buzz;
-  camera.position.y += (Math.random() - .5) * buzz;
+  else camPos.lerp(eye, 1 - Math.exp(-dt * 10));
+  camera.position.set(car.x + camPos.x, car.y + camPos.y, car.z + camPos.z);
   camera.lookAt(look);
   camera.fov = (portrait ? 78 : 62) + Math.min(14, speed * .22);
   camera.updateProjectionMatrix();
